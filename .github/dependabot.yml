@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule:
       interval: daily
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 20
     # Bump package.json ranges too, not just the lockfile
     versioning-strategy: increase
@@ -19,6 +21,8 @@ updates:
     directory: /
     schedule:
       interval: daily
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 20
     groups:
       docker:
@@ -28,6 +32,8 @@ updates:
     directory: /
     schedule:
       interval: daily
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 20
     groups:
       github-actions:
