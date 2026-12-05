@@ -1,11 +1,11 @@
 services:
   defuddle:
-    image: defuddle-server
+    image: ghcr.io/heussd/defuddle-server
     ports:
       - "3000:3000"
     environment:
       ALLOW_PRIVATE_NETWORKS: "false"
-    restart: unless-stopped
+    restart: always
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
       interval: 30s

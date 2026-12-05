@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ['v*.*.*']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -57,3 +58,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  automerge:
+    needs: build
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh pr merge "${{ github.event.pull_request.number }}" --squash --delete-branch
+
+      # Merges made with GITHUB_TOKEN don't trigger push events, so publish the image explicitly
+      - run: gh workflow run docker.yml --ref main
