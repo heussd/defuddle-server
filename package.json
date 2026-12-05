@@ -12,8 +12,6 @@
     "test": "node --test"
   },
   "dependencies": {
-    "@fastify/swagger": "^9.9.5",
-    "@fastify/swagger-ui": "^6.1.5",
     "defuddle": "^0.19.13",
     "fastify": "^5.12.8",
     "html-encoding-sniffer": "^7.0.0",

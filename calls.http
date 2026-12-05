@@ -1,10 +1,10 @@
 @baseUrl=http://localhost:3000
 
-### Swagger UI
-GET {{baseUrl}}/docs
+### Health
+GET {{baseUrl}}/health
 ?? status == 200
 ?? duration < 1000
-?? body contains Swagger UI
+?? body status == ok
 
 
 ### Parse article

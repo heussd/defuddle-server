@@ -319,30 +319,3 @@ test('errors follow the error response model', async () => {
 
   assert.deepEqual(Object.keys(response.json()).sort(), ['error', 'message', 'statusCode']);
 });
-
-test('serves the openapi spec generated from the schemas', async () => {
-  const response = await app.inject('/docs/json');
-  const spec = response.json();
-
-  assert.equal(response.statusCode, 200);
-  assert.equal(spec.openapi, '3.1.0');
-  assert.deepEqual(Object.keys(spec.paths), ['/health', '/parse']);
-  assert.deepEqual(spec.paths['/parse'].post.requestBody.content['application/json'].schema, {
-    $ref: '#/components/schemas/ParseRequest',
-  });
-  assert.ok(spec.components.schemas.ParseResult);
-});
-
-test('redirects visitors to the swagger ui', async () => {
-  const response = await app.inject('/');
-
-  assert.equal(response.statusCode, 302);
-  assert.equal(response.headers.location, '/docs');
-});
-
-test('serves the swagger ui', async () => {
-  const response = await app.inject('/docs');
-
-  assert.equal(response.statusCode, 200);
-  assert.match(response.headers['content-type'], /text\/html/);
-});
