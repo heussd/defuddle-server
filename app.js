@@ -11,22 +11,7 @@ const strictValidation = {
   customOptions: { removeAdditional: false, coerceTypes: false },
 };
 
-const healthRoute = {
-  schema: {
-    response: { 200: { $ref: 'HealthResponse#' } },
-  },
-};
-
-const parseRoute = {
-  schema: {
-    body: { $ref: 'ParseRequest#' },
-    response: {
-      200: { $ref: 'ParseResult#' },
-      '4xx': { $ref: 'ErrorResponse#' },
-      '5xx': { $ref: 'ErrorResponse#' },
-    },
-  },
-};
+const parseRoute = { schema: { body: { $ref: 'ParseRequest#' } } };
 
 function parseCompleteDocument(html) {
   const htmlWithMissingTagsAdded = serialize(parse(html));
@@ -34,14 +19,14 @@ function parseCompleteDocument(html) {
   return parseHTML(htmlWithMissingTagsAdded).document;
 }
 
-export default async function buildApp({ blockedNetworks, ...fastifyOptions } = {}) {
+export default function buildApp({ blockedNetworks, ...fastifyOptions } = {}) {
   const app = Fastify({ ...fastifyOptions, ajv: strictValidation, bodyLimit: MAX_REQUEST_BYTES });
   const { fetchHtml, close } = createHtmlFetcher({ blockedNetworks });
 
   Object.values(schemas).forEach((schema) => app.addSchema(schema));
   app.addHook('onClose', close);
 
-  app.get('/health', healthRoute, async () => ({ status: 'ok' }));
+  app.get('/health', async () => ({ status: 'ok' }));
 
   app.post('/parse', parseRoute, async (request) => {
     const { url, html, options } = request.body;

@@ -45,8 +45,8 @@ const fakeWebsitePages = {
   },
 };
 
-const app = await buildApp({ blockedNetworks: blockListOf([['127.0.0.2', 32, 'ipv4']]) });
-const appBlockingPrivateNetworks = await buildApp();
+const app = buildApp({ blockedNetworks: blockListOf([['127.0.0.2', 32, 'ipv4']]) });
+const appBlockingPrivateNetworks = buildApp();
 let lastRequestHeaders;
 
 const fakeWebsite = createServer((request, response) => {

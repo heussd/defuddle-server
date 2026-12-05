@@ -4,7 +4,7 @@ import { noNetworks } from './fetch-html.js';
 const port = Number(process.env.PORT) || 3000;
 const allowPrivateNetworks = process.env.ALLOW_PRIVATE_NETWORKS === 'true';
 
-const app = await buildApp({
+const app = buildApp({
   logger: true,
   blockedNetworks: allowPrivateNetworks ? noNetworks : undefined,
 });
