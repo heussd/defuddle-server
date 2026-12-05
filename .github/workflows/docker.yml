@@ -16,7 +16,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build amd64 image for test
-        run: docker build --platform linux/amd64 --tag defuddle-server .
+        run: docker compose build
+        env:
+          DOCKER_DEFAULT_PLATFORM: linux/amd64
 
       - name: Test amd64 image
         run: |
