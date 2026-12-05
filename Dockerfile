@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 
 FROM base AS dependencies
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 
 FROM dependencies AS test
 COPY *.js ./
@@ -12,7 +12,7 @@ RUN npm test && touch /tests-passed
 
 FROM base AS production
 ENV NODE_ENV=production
-RUN npm ci --omit=dev
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
 COPY --from=test /tests-passed /tmp/tests-passed
 COPY *.js ./
 USER node
