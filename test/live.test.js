@@ -14,7 +14,7 @@ const productionOptions = {
   useAsync: true,
 };
 
-const app = await buildApp();
+const app = buildApp();
 const htmlFetcher = createHtmlFetcher();
 let articleHtml;
 let productionResult;
