@@ -13,6 +13,10 @@ docker compose up
 | `PORT` | `3000` | Port to listen on. |
 | `ALLOW_PRIVATE_NETWORKS` | `false` | Set to `true` to allow fetching URLs that resolve to private, loopback or link-local addresses. |
 
+## Sites which refuse bots
+
+Pages are fetched as `defuddle-server`. If a site answers `403`, the page is fetched once more with [impit](https://github.com/apify/impit), which imitates the connection of a Firefox browser. The private network blocking, page size limit and timeout apply to this retry too. Each retry is logged.
+
 ## API
 
 ### `GET /health`

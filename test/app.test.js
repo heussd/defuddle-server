@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createServer as createTcpServer } from 'node:net';
 import buildApp from '../app.js';
 import { blockListOf } from '../fetch-html.js';
 
@@ -35,6 +36,11 @@ const fakeWebsitePages = {
   '/redirect-to-blocked': { status: 302, location: 'http://127.0.0.2/article' },
   '/redirect-to-file': { status: 302, location: 'file:///etc/passwd' },
   '/redirect-loop': { status: 302, location: '/redirect-loop' },
+  '/bots-refused': { botStatus: 403, contentType: 'text/html', body: articleHtml },
+  '/everyone-refused': { status: 403, contentType: 'text/html', body: articleHtml },
+  '/bots-refused-huge': { botStatus: 403, contentType: 'text/html', body: hugeBody },
+  '/bots-refused-pdf': { botStatus: 403, contentType: 'application/pdf', body: '%PDF-1.4' },
+  '/bots-refused-then-redirect': { botStatus: 403, status: 302 },
   '/latin1-header': {
     contentType: 'text/html; charset=windows-1252',
     body: Buffer.from(latin1ArticleHtml, 'latin1'),
@@ -49,21 +55,41 @@ const app = buildApp({ blockedNetworks: blockListOf([['127.0.0.2', 32, 'ipv4']])
 const appBlockingPrivateNetworks = buildApp();
 let lastRequestHeaders;
 
+let receivedUserAgents = [];
+let redirectTarget;
+
 const fakeWebsite = createServer((request, response) => {
   lastRequestHeaders = request.headers;
-  const { status = 200, contentType, contentLength, location, body } = fakeWebsitePages[request.url];
+  receivedUserAgents.push(request.headers['user-agent']);
+  const page = fakeWebsitePages[request.url];
+  const isBot = request.headers['user-agent'].includes('defuddle-server');
+  const status = (isBot && page.botStatus) || page.status || 200;
+  const location = page.location ?? (status === 302 && redirectTarget);
   const headers = {
-    ...(contentType && { 'content-type': contentType }),
-    ...(contentLength && { 'content-length': contentLength }),
+    ...(page.contentType && { 'content-type': page.contentType }),
+    ...(page.contentLength && { 'content-length': page.contentLength }),
     ...(location && { location }),
   };
-  response.writeHead(status, headers).end(body);
+  response.writeHead(status, headers).end(page.body);
+});
+
+// Stands in for an address which only turns out to be private after the first request, as with
+// DNS rebinding: loopback is blocked as soon as `isBlocked` says so.
+function appBlockingLoopbackWhen(isBlocked) {
+  return buildApp({ blockedNetworks: { check: () => isBlocked() } });
+}
+
+let tcpConnections = 0;
+const tcpServer = createTcpServer((socket) => {
+  tcpConnections += 1;
+  socket.destroy();
 });
 
 let fakeWebsiteUrl;
 
 before(async () => {
   await new Promise((resolve) => fakeWebsite.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
   fakeWebsiteUrl = `http://127.0.0.1:${fakeWebsite.address().port}`;
 });
 
@@ -72,6 +98,7 @@ after(async () => {
   await appBlockingPrivateNetworks.close();
   fakeWebsite.closeAllConnections();
   await new Promise((resolve) => fakeWebsite.close(resolve));
+  await new Promise((resolve) => tcpServer.close(resolve));
 });
 
 function postParse(body) {
@@ -167,6 +194,76 @@ test('responds with 502 when the website returns an error', async () => {
   const response = await postParse({ url: `${fakeWebsiteUrl}/missing` });
 
   assert.equal(response.statusCode, 502);
+});
+
+test('retries as a browser when the website refuses with 403', async () => {
+  receivedUserAgents = [];
+
+  const response = await postParse({ url: `${fakeWebsiteUrl}/bots-refused`, options: { language: 'de' } });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().title, 'Hello World');
+  assert.equal(receivedUserAgents.length, 2);
+  assert.match(receivedUserAgents[1], /Firefox/);
+  assert.equal(lastRequestHeaders['accept-language'], 'de');
+});
+
+test('does not retry other error statuses', async () => {
+  receivedUserAgents = [];
+
+  await postParse({ url: `${fakeWebsiteUrl}/missing` });
+
+  assert.equal(receivedUserAgents.length, 1);
+});
+
+test('responds with 502 when the website refuses the browser retry too', async () => {
+  const response = await postParse({ url: `${fakeWebsiteUrl}/everyone-refused` });
+
+  assert.equal(response.statusCode, 502);
+  assert.match(response.json().message, /failed with status 403, retry as a browser failed: status 403/);
+});
+
+test('applies the page size limit to the browser retry', async () => {
+  const response = await postParse({ url: `${fakeWebsiteUrl}/bots-refused-huge` });
+
+  assert.equal(response.statusCode, 502);
+  assert.match(response.json().message, /larger than/);
+});
+
+test('accepts only html from the browser retry', async () => {
+  const response = await postParse({ url: `${fakeWebsiteUrl}/bots-refused-pdf` });
+
+  assert.equal(response.statusCode, 502);
+  assert.match(response.json().message, /application\/pdf/);
+});
+
+for (const host of ['127.0.0.1', 'localhost']) {
+  test(`the browser retry does not connect to ${host} once it is blocked`, async () => {
+    receivedUserAgents = [];
+    const rebindingApp = appBlockingLoopbackWhen(() => receivedUserAgents.length > 0);
+    const url = `${fakeWebsiteUrl.replace('127.0.0.1', host)}/bots-refused`;
+
+    const response = await rebindingApp.inject({ method: 'POST', url: '/parse', payload: { url } });
+    await rebindingApp.close();
+
+    assert.equal(response.statusCode, 502);
+    assert.equal(receivedUserAgents.length, 1);
+  });
+}
+
+test('the browser retry does not follow a redirect to a blocked address', async () => {
+  receivedUserAgents = [];
+  tcpConnections = 0;
+  redirectTarget = `https://localhost:${tcpServer.address().port}/article`;
+  const rebindingApp = appBlockingLoopbackWhen(() => receivedUserAgents.length > 1);
+  const url = `${fakeWebsiteUrl}/bots-refused-then-redirect`;
+
+  const response = await rebindingApp.inject({ method: 'POST', url: '/parse', payload: { url } });
+  await rebindingApp.close();
+
+  assert.equal(response.statusCode, 502);
+  assert.equal(receivedUserAgents.length, 2);
+  assert.equal(tcpConnections, 0);
 });
 
 test('responds with 502 when the website is not html', async () => {
