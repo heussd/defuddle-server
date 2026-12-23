@@ -30,7 +30,7 @@ export default function buildApp({ blockedNetworks, ...fastifyOptions } = {}) {
 
   app.post('/parse', parseRoute, async (request) => {
     const { url, html, options } = request.body;
-    const document = parseCompleteDocument(html ?? (await fetchHtml(url, options?.language)));
+    const document = parseCompleteDocument(html ?? (await fetchHtml(url, options?.language, request.log)));
 
     return Defuddle(document, url, options);
   });

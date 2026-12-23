@@ -2,6 +2,8 @@ import { lookup as dnsLookup } from 'node:dns';
 import { BlockList, isIP } from 'node:net';
 import { Agent, buildConnector, errors, fetch } from 'undici';
 import sniffHtmlEncoding from 'html-encoding-sniffer';
+import { Impit } from 'impit';
+import { Server as ProxyServer } from 'proxy-chain';
 
 export const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -42,13 +44,20 @@ export class BlockedAddressError extends Error {
   statusCode = 403;
 }
 
-function connectToAllowedAddressesOnly(blockedNetworks) {
+function guardAddresses(blockedNetworks) {
   function assertAllowed(address) {
     const family = isIP(address) === 6 ? 'ipv6' : 'ipv4';
 
     if (blockedNetworks.check(address, family)) {
       throw new BlockedAddressError(`Fetching from ${address} is not allowed`);
     }
+  }
+
+  // Connecting to an IP address skips `lookup`, so it has to be checked separately.
+  function assertAllowedHost(hostname) {
+    const host = hostname.replace(/^\[|\]$/g, '');
+
+    if (isIP(host)) assertAllowed(host);
   }
 
   function lookupPreferringIpv4(hostname, options, callback) {
@@ -72,13 +81,15 @@ function connectToAllowedAddressesOnly(blockedNetworks) {
     });
   }
 
+  return { assertAllowedHost, lookup };
+}
+
+function connectToAllowedAddressesOnly({ assertAllowedHost, lookup }) {
   const connect = buildConnector({ lookup });
 
   return (options, callback) => {
-    const host = options.hostname.replace(/^\[|\]$/g, '');
-
     try {
-      if (isIP(host)) assertAllowed(host);
+      assertAllowedHost(options.hostname);
     } catch (blocked) {
       return callback(blocked);
     }
@@ -104,22 +115,100 @@ function decodeHtml(bytes, contentType) {
   return new TextDecoder(encoding).decode(bytes);
 }
 
+function pageTooLarge() {
+  return new UpstreamError(`Page is larger than ${MAX_PAGE_BYTES} bytes`);
+}
+
+async function readUpToPageLimit(stream) {
+  const chunks = [];
+  let size = 0;
+
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > MAX_PAGE_BYTES) throw pageTooLarge();
+    chunks.push(chunk);
+  }
+
+  return Buffer.concat(chunks);
+}
+
 function explain(error, url) {
   const cause = error.cause ?? error;
 
   if (error instanceof UpstreamError || cause instanceof BlockedAddressError) return cause;
-  if (cause instanceof errors.ResponseExceededMaxSizeError) return new UpstreamError(`Page is larger than ${MAX_PAGE_BYTES} bytes`);
+  if (cause instanceof errors.ResponseExceededMaxSizeError) return pageTooLarge();
 
   return new UpstreamError(`Fetching ${url} failed: ${cause.message}`);
 }
 
+// Some sites refuse Node's TLS and HTTP/2 handshake, whatever the headers say. impit imitates a
+// browser's, but has no DNS hook, so it connects through a local proxy which checks every address.
+function createBrowserClient({ assertAllowedHost, lookup }) {
+  let started;
+
+  async function start() {
+    const proxy = new ProxyServer({
+      host: '127.0.0.1',
+      port: 0,
+      prepareRequestFunction: ({ hostname }) => {
+        assertAllowedHost(hostname);
+        return { dnsLookup: lookup };
+      },
+    });
+    await proxy.listen();
+
+    const impit = new Impit({
+      browser: 'firefox',
+      proxyUrl: `http://127.0.0.1:${proxy.port}`,
+      timeout: FETCH_TIMEOUT_MS,
+    });
+
+    return { proxy, impit };
+  }
+
+  async function fetchAsBrowser(url, language) {
+    started ??= start();
+    const { impit } = await started;
+
+    return impit.fetch(url, { headers: { ...(language && { 'Accept-Language': language }) } });
+  }
+
+  async function close() {
+    if (!started) return;
+
+    const { proxy } = await started;
+    await proxy.close(true);
+  }
+
+  return { fetch: fetchAsBrowser, close };
+}
+
 export function createHtmlFetcher({ blockedNetworks = privateNetworks } = {}) {
+  const guard = guardAddresses(blockedNetworks);
   const dispatcher = new Agent({
-    connect: connectToAllowedAddressesOnly(blockedNetworks),
+    connect: connectToAllowedAddressesOnly(guard),
     maxResponseSize: MAX_PAGE_BYTES,
   });
+  const browser = createBrowserClient(guard);
 
-  async function fetchHtml(url, language) {
+  async function retryAsBrowser(url, language, log) {
+    try {
+      const response = await browser.fetch(url, language);
+
+      if (!response.ok) throw new UpstreamError(`status ${response.status}`);
+
+      assertIsHtml(response);
+      const bytes = await readUpToPageLimit(response.body);
+      log?.info({ url }, 'Fetched as a browser after a 403');
+
+      return decodeHtml(bytes, response.headers.get('content-type'));
+    } catch (error) {
+      log?.warn({ url, reason: error.message }, 'Retry as a browser after a 403 failed');
+      throw new UpstreamError(`Fetching ${url} failed with status 403, retry as a browser failed: ${error.message}`);
+    }
+  }
+
+  async function fetchHtml(url, language, log) {
     const headers = {
       'User-Agent': USER_AGENT,
       Accept: HTML_CONTENT_TYPES.join(','),
@@ -128,6 +217,11 @@ export function createHtmlFetcher({ blockedNetworks = privateNetworks } = {}) {
 
     try {
       const response = await fetch(url, { headers, dispatcher, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+
+      if (response.status === 403) {
+        await response.body?.cancel();
+        return await retryAsBrowser(url, language, log);
+      }
 
       if (!response.ok) {
         throw new UpstreamError(`Fetching ${url} failed with status ${response.status}`);
@@ -142,5 +236,12 @@ export function createHtmlFetcher({ blockedNetworks = privateNetworks } = {}) {
     }
   }
 
-  return { fetchHtml, close: () => dispatcher.close() };
+  async function close() {
+    await Promise.all([
+      dispatcher.close(),
+      browser.close(),
+    ]);
+  }
+
+  return { fetchHtml, close };
 }
